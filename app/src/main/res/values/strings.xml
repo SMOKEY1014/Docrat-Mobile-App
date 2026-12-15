@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Docrat Group VW</string>
+    <string name="production_firestore_database_id" translatable="false">ai-studio-newcastlevolkswa-7e685877-dc66-4567-a29a-930dffb60f11</string>
+    <string name="base_web_url" translatable="false">https://vw-docrat.vercel.app</string>
+    <string name="group_fallback_name">Newcastle Volkswagen Motor Group</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_showroom">Showroom</string>
+    <string name="nav_specials">Specials</string>
+    <string name="nav_service">Service</string>
+    <string name="nav_more">More</string>
+    <string name="cd_group_emblem">Docrat Group VW Logo</string>
+    <string name="cd_branch_selector">Select active dealership branch</string>
+    <string name="cd_vehicle_photo">Vehicle photograph</string>
+    <string name="cd_promotion_media">Special promotion banner</string>
+    <string name="cd_news_cover">News article cover image</string>
+    <string name="popia_consent_label">I consent to Newcastle Volkswagen Motor Group processing my personal information in accordance with POPIA to handle this enquiry.</string>
+</resources>

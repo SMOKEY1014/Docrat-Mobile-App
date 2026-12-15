@@ -1,0 +1,6 @@
+{
+  "name": "Docrat Group VW",
+  "description": "Customer-facing mobile app for Newcastle Volkswagen Motor Group dealerships, master stock, specials, service & parts inquiries, AI licence disc scanner, careers, and 24/7 roadside assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
