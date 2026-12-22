@@ -24,6 +24,11 @@ A native Android customer-facing mobile application built in **Kotlin** and **Je
   - Category-filterable news feed with full article reader.
   - Open vacancies filterable by branch, supporting both external apply links and in-app job applications with PDF/image uploads (CV/Resume, Qualification, ID Copy, Driver's Licence) via Storage Access Framework.
 - **Branch Directory, Contact & POPIA Compliance:** Full branch hours and contact directory, FSP disclosure, Contact Us form, and mandatory POPIA consent across all customer submissions.
+- **Customer Profile, My Garage & Loyalty Discounts (Guest or Google Sign-In):**
+  - Browse and submit requests freely as a **Guest**, or sign in with **Google (Credential Manager)** to save your profile and vehicles.
+  - Add, edit (including registration plate changes with automatic plate history), delete, and set a primary vehicle in **My Garage**, or save a car directly from a licence disc scan.
+  - One-tap **"Choose from My Garage"** auto-fill inside Service & Parts bookings, plus loyalty tier tracking (`Member`, `Silver`, `Gold`, `Platinum`) where points are verified server-side.
+  - Full POPIA controls including marketing opt-in toggle and **"Delete My Saved Data"**.
 
 ---
 

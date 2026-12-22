@@ -22,14 +22,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
@@ -61,6 +65,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.data.LeadTypes
+import com.example.data.SavedVehicle
+import com.example.ui.CustomerUiState
 import com.example.ui.LeadSubmissionState
 import com.example.ui.LicenceScanState
 import com.example.ui.VwUiState
@@ -90,6 +96,10 @@ private enum class ServiceMode(val label: String, val leadType: String) {
 @Composable
 fun ServiceScreen(
     uiState: VwUiState,
+    customerState: CustomerUiState,
+    pendingVehicle: SavedVehicle?,
+    onConsumePendingVehicle: () -> Unit,
+    onSaveVehicleToGarage: (SavedVehicle) -> Unit,
     licenceScanState: LicenceScanState,
     leadState: LeadSubmissionState,
     onScanLicenceDisc: (Context, Uri) -> Unit,
@@ -130,6 +140,8 @@ fun ServiceScreen(
     var popiaAccepted by remember { mutableStateOf(false) }
     var showPopiaDialog by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var selectedGarageVehicleId by remember { mutableStateOf<String?>(null) }
+    var savedScannedToGarage by remember { mutableStateOf(false) }
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -168,9 +180,48 @@ fun ServiceScreen(
         }
     }
 
+    val applyGarageVehicle: (SavedVehicle) -> Unit = { car ->
+        selectedGarageVehicleId = car.id
+        registration = car.registrationNumber
+        vin = car.vin
+        engineNumber = car.engineNumber
+        makeModel = listOf(car.make, car.model).filter { it.isNotBlank() }.joinToString(" ")
+        vehicleYear = if (car.year > 0) car.year.toString() else ""
+        colour = car.colour
+        if (mode == ServiceMode.SERVICE && car.currentMileage > 0) {
+            mileageOrPart = car.currentMileage.toString()
+        }
+    }
+
+    // Consume pending car selected from Profile & My Garage screen
+    LaunchedEffect(pendingVehicle) {
+        if (pendingVehicle != null) {
+            mode = ServiceMode.SERVICE
+            applyGarageVehicle(pendingVehicle)
+            onConsumePendingVehicle()
+        }
+    }
+
+    // Auto-fill contact details from signed-in member profile when blank
+    LaunchedEffect(customerState.isSignedIn, customerState.profile, customerState.email, customerState.displayName) {
+        if (customerState.isSignedIn) {
+            val profile = customerState.profile
+            if (fullName.isBlank()) {
+                fullName = profile?.fullName?.takeIf { it.isNotBlank() } ?: customerState.displayName
+            }
+            if (phone.isBlank()) {
+                phone = profile?.phone.orEmpty()
+            }
+            if (email.isBlank()) {
+                email = profile?.email?.takeIf { it.isNotBlank() } ?: customerState.email
+            }
+        }
+    }
+
     // Auto-fill form when AI Licence Disc Scanner returns
     LaunchedEffect(licenceScanState) {
         if (licenceScanState is LicenceScanState.Success) {
+            savedScannedToGarage = false
             val d = licenceScanState.result
             if (d.registrationNumber.isNotBlank()) registration = d.registrationNumber
             if (d.vin.isNotBlank()) vin = d.vin
@@ -281,7 +332,7 @@ fun ServiceScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Scan Licence Disc (AI)",
+                                    text = "Scan Licence Disc",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = VwNavy
                                 )
@@ -399,6 +450,46 @@ fun ServiceScreen(
                                             color = VwSlateMuted
                                         )
                                     }
+                                    if (customerState.isSignedIn && r.isValidLicenceDisc) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                val vehicle = SavedVehicle(
+                                                    make = r.make,
+                                                    model = r.model,
+                                                    year = r.year.filter { it.isDigit() }.take(4).toIntOrNull() ?: 0,
+                                                    colour = r.colour,
+                                                    registrationNumber = r.registrationNumber.trim().uppercase(),
+                                                    vin = r.vin.trim().uppercase(),
+                                                    engineNumber = r.engineNumber.trim().uppercase(),
+                                                    discNumber = r.discNumber.trim(),
+                                                    discExpiryDate = r.expiryDate.trim(),
+                                                    primaryVehicle = customerState.garage.isEmpty()
+                                                )
+                                                onSaveVehicleToGarage(vehicle)
+                                                savedScannedToGarage = true
+                                            },
+                                            enabled = !savedScannedToGarage,
+                                            border = BorderStroke(1.dp, if (savedScannedToGarage) VwSuccessGreen else VwNavy),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("save_scanned_to_garage_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (savedScannedToGarage) Icons.Filled.CheckCircle else Icons.Filled.BookmarkAdd,
+                                                contentDescription = null,
+                                                tint = if (savedScannedToGarage) VwSuccessGreen else VwNavy,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (savedScannedToGarage) "Saved to My Garage" else "Save scanned car to My Garage",
+                                                color = if (savedScannedToGarage) VwSuccessGreen else VwNavy
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             is LicenceScanState.Error -> {
@@ -469,6 +560,52 @@ fun ServiceScreen(
                             style = MaterialTheme.typography.titleLarge,
                             color = VwInk
                         )
+
+                        if (customerState.isSignedIn && customerState.garage.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Choose from My Garage",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = VwNavy
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(customerState.garage, key = { it.id }) { car ->
+                                        val isSelected = selectedGarageVehicleId == car.id
+                                        Surface(
+                                            onClick = { applyGarageVehicle(car) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) VwNavy else VwSkyLight,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) VwNavy else VwSkyAccent.copy(alpha = 0.4f)
+                                            ),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("garage_chip_${car.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DirectionsCar,
+                                                    contentDescription = null,
+                                                    tint = if (isSelected) VwCanvasWhite else VwNavy,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = car.registrationNumber.ifBlank { car.displayTitle },
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (isSelected) VwCanvasWhite else VwNavy,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

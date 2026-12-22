@@ -9,13 +9,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.BranchPreferences
 import com.example.data.CareerDocRef
 import com.example.data.CareerJob
+import com.example.data.CustomerProfile
+import com.example.data.CustomerRepository
 import com.example.data.Dealership
 import com.example.data.DealershipRepository
 import com.example.data.GroupSettings
 import com.example.data.LicenceDiscResult
 import com.example.data.NewsArticle
 import com.example.data.Promotion
+import com.example.data.SavedVehicle
+import com.example.data.SyncStatus
 import com.example.data.Vehicle
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +64,23 @@ data class LeadDraft(
     val homeDealershipId: String? = null
 )
 
+data class CustomerUiState(
+    val isSignedIn: Boolean = false,
+    val uid: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val photoUrl: String = "",
+    val profile: CustomerProfile? = null,
+    val garage: List<SavedVehicle> = emptyList(),
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY,
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    val primaryVehicle: SavedVehicle?
+        get() = garage.firstOrNull { it.primaryVehicle } ?: garage.firstOrNull()
+}
+
 data class VwUiState(
     val groupSettings: GroupSettings = GroupSettings(),
     val dealerships: List<Dealership> = emptyList(),
@@ -72,7 +96,9 @@ data class VwUiState(
 
 class VwViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = DealershipRepository()
+    private val customerRepository = CustomerRepository(application.applicationContext)
     private val branchPrefs = BranchPreferences(application.applicationContext)
+    private val auth: FirebaseAuth = Firebase.auth
 
     private val _leadState = MutableStateFlow<LeadSubmissionState>(LeadSubmissionState.Idle)
     val leadState: StateFlow<LeadSubmissionState> = _leadState.asStateFlow()
@@ -83,7 +109,38 @@ class VwViewModel(application: Application) : AndroidViewModel(application) {
     private val _jobAppState = MutableStateFlow<JobApplicationState>(JobApplicationState.Idle)
     val jobAppState: StateFlow<JobApplicationState> = _jobAppState.asStateFlow()
 
+    private val _customerState = MutableStateFlow(CustomerUiState())
+    val customerState: StateFlow<CustomerUiState> = _customerState.asStateFlow()
+
+    private val _pendingServiceVehicle = MutableStateFlow<SavedVehicle?>(null)
+    val pendingServiceVehicle: StateFlow<SavedVehicle?> = _pendingServiceVehicle.asStateFlow()
+
     private val _dataError = MutableStateFlow<String?>(null)
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val user = firebaseAuth.currentUser
+        if (user == null) {
+            _customerState.value = CustomerUiState(isSignedIn = false)
+        } else {
+            _customerState.value = _customerState.value.copy(
+                isSignedIn = true,
+                uid = user.uid,
+                email = user.email.orEmpty(),
+                displayName = user.displayName.orEmpty(),
+                photoUrl = user.photoUrl?.toString().orEmpty()
+            )
+            refreshCustomerData()
+        }
+    }
+
+    init {
+        auth.addAuthStateListener(authStateListener)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        auth.removeAuthStateListener(authStateListener)
+    }
 
     private val groupSettingsFlow = repository.observeGroupSettings()
         .catch { e ->
@@ -187,6 +244,192 @@ class VwViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = VwUiState(isLoading = true)
     )
 
+    fun refreshCustomerData() {
+        val user = auth.currentUser ?: return
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(
+                isBusy = true,
+                syncStatus = SyncStatus.SYNCING,
+                errorMessage = null
+            )
+            val defaultBranch = uiState.value.selectedBranch?.id.orEmpty()
+            val (profileRes, garageRes) = customerRepository.loadCustomerState(defaultBranch)
+            val combinedStatus = when {
+                profileRes.syncStatus == SyncStatus.SYNCED && garageRes.syncStatus == SyncStatus.SYNCED -> SyncStatus.SYNCED
+                profileRes.syncStatus == SyncStatus.CLOUD_PENDING || garageRes.syncStatus == SyncStatus.CLOUD_PENDING -> SyncStatus.CLOUD_PENDING
+                else -> SyncStatus.LOCAL_ONLY
+            }
+            _customerState.value = _customerState.value.copy(
+                isSignedIn = true,
+                uid = user.uid,
+                email = user.email.orEmpty(),
+                displayName = user.displayName.orEmpty(),
+                photoUrl = user.photoUrl?.toString().orEmpty(),
+                profile = profileRes.data,
+                garage = garageRes.data,
+                syncStatus = combinedStatus,
+                isBusy = false,
+                statusMessage = profileRes.note ?: garageRes.note
+            )
+        }
+    }
+
+    fun saveCustomerProfile(
+        fullName: String,
+        phone: String,
+        recoveryPhone: String = "",
+        preferredBranchId: String,
+        marketingOptIn: Boolean,
+        popiaAccepted: Boolean
+    ) {
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(isBusy = true, errorMessage = null, statusMessage = null)
+            val result = customerRepository.saveProfile(
+                fullName = fullName,
+                phone = phone,
+                recoveryPhone = recoveryPhone,
+                preferredBranchId = preferredBranchId,
+                marketingOptIn = marketingOptIn,
+                popiaAccepted = popiaAccepted,
+                existingProfile = _customerState.value.profile
+            )
+            result.fold(
+                onSuccess = { synced ->
+                    if (preferredBranchId.isNotBlank()) {
+                        branchPrefs.setSelectedBranchId(preferredBranchId)
+                    }
+                    _customerState.value = _customerState.value.copy(
+                        profile = synced.data,
+                        syncStatus = synced.syncStatus,
+                        isBusy = false,
+                        statusMessage = synced.note ?: "Profile saved."
+                    )
+                },
+                onFailure = { err ->
+                    _customerState.value = _customerState.value.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Could not save profile."
+                    )
+                }
+            )
+        }
+    }
+
+    fun saveGarageVehicle(vehicle: SavedVehicle, onSaved: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(isBusy = true, errorMessage = null, statusMessage = null)
+            val result = customerRepository.saveVehicle(
+                vehicle = vehicle,
+                existingGarage = _customerState.value.garage
+            )
+            result.fold(
+                onSuccess = { synced ->
+                    _customerState.value = _customerState.value.copy(
+                        garage = synced.data,
+                        syncStatus = synced.syncStatus,
+                        isBusy = false,
+                        statusMessage = synced.note ?: if (vehicle.id.isBlank()) "Vehicle added to My Garage." else "Vehicle updated."
+                    )
+                    onSaved?.invoke()
+                },
+                onFailure = { err ->
+                    _customerState.value = _customerState.value.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Could not save vehicle."
+                    )
+                }
+            )
+        }
+    }
+
+    fun deleteGarageVehicle(vehicleId: String) {
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(isBusy = true, errorMessage = null, statusMessage = null)
+            val result = customerRepository.deleteVehicle(
+                vehicleId = vehicleId,
+                existingGarage = _customerState.value.garage
+            )
+            result.fold(
+                onSuccess = { synced ->
+                    _customerState.value = _customerState.value.copy(
+                        garage = synced.data,
+                        syncStatus = synced.syncStatus,
+                        isBusy = false,
+                        statusMessage = "Vehicle removed from My Garage."
+                    )
+                },
+                onFailure = { err ->
+                    _customerState.value = _customerState.value.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Could not remove vehicle."
+                    )
+                }
+            )
+        }
+    }
+
+    fun setPrimaryGarageVehicle(vehicleId: String) {
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(isBusy = true, errorMessage = null)
+            val result = customerRepository.setPrimaryVehicle(
+                vehicleId = vehicleId,
+                existingGarage = _customerState.value.garage
+            )
+            result.fold(
+                onSuccess = { synced ->
+                    _customerState.value = _customerState.value.copy(
+                        garage = synced.data,
+                        syncStatus = synced.syncStatus,
+                        isBusy = false,
+                        statusMessage = "Primary vehicle updated."
+                    )
+                },
+                onFailure = { err ->
+                    _customerState.value = _customerState.value.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Could not update primary vehicle."
+                    )
+                }
+            )
+        }
+    }
+
+    fun deleteCustomerAccountData(onComplete: () -> Unit) {
+        viewModelScope.launch {
+            _customerState.value = _customerState.value.copy(isBusy = true, errorMessage = null)
+            val result = customerRepository.deleteAllCustomerData(_customerState.value.garage)
+            result.fold(
+                onSuccess = {
+                    _customerState.value = _customerState.value.copy(
+                        profile = null,
+                        garage = emptyList(),
+                        isBusy = false,
+                        statusMessage = "Your saved profile and vehicles have been deleted."
+                    )
+                    onComplete()
+                },
+                onFailure = { err ->
+                    _customerState.value = _customerState.value.copy(
+                        isBusy = false,
+                        errorMessage = err.localizedMessage ?: "Could not delete saved data."
+                    )
+                }
+            )
+        }
+    }
+
+    fun clearCustomerMessage() {
+        _customerState.value = _customerState.value.copy(statusMessage = null, errorMessage = null)
+    }
+
+    fun selectVehicleForService(vehicle: SavedVehicle) {
+        _pendingServiceVehicle.value = vehicle
+    }
+
+    fun consumePendingServiceVehicle() {
+        _pendingServiceVehicle.value = null
+    }
+
     fun selectBranch(branchId: String) {
         viewModelScope.launch {
             branchPrefs.setSelectedBranchId(branchId)
@@ -211,13 +454,24 @@ class VwViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             _leadState.value = LeadSubmissionState.Submitting
+            // Keep exact 11-key leads schema; append loyalty member line safely inside `details`
+            val memberProfile = _customerState.value.profile
+            val enrichedDetails = if (_customerState.value.isSignedIn && memberProfile != null) {
+                val loyaltyTag = "Loyalty Member: ${memberProfile.memberCode} (${memberProfile.tier.displayName} • ${memberProfile.tier.discountPercent}% discount tier)"
+                if (details.contains(memberProfile.memberCode)) details
+                else if (details.isBlank()) loyaltyTag
+                else "$details\n\n$loyaltyTag"
+            } else {
+                details
+            }
+
             val result = repository.submitLead(
                 leadType = leadType,
                 fullName = fullName,
                 phone = phone,
                 email = email,
                 subject = subject,
-                details = details,
+                details = enrichedDetails,
                 submittedAtDealershipId = submittedAtDealershipId,
                 homeDealershipId = homeDealershipId
             )

@@ -58,6 +58,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.NewsDetailScreen
 import com.example.ui.screens.NewsListScreen
+import com.example.ui.screens.ProfileAndGarageScreen
 import com.example.ui.screens.RoadsideScreen
 import com.example.ui.screens.ServiceScreen
 import com.example.ui.screens.ShowroomScreen
@@ -85,6 +86,7 @@ object Routes {
     const val NEWS_DETAIL = "news_detail/{articleId}"
     const val CAREERS = "careers"
     const val CONTACT = "contact"
+    const val PROFILE = "profile"
 
     fun vehicleDetail(vehicleId: String) = "vehicle_detail/$vehicleId"
     fun newsDetail(articleId: String) = "news_detail/$articleId"
@@ -110,9 +112,23 @@ fun VwAppShell(
     viewModel: VwViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val customerState by viewModel.customerState.collectAsStateWithLifecycle()
+    val pendingServiceVehicle by viewModel.pendingServiceVehicle.collectAsStateWithLifecycle()
     val leadState by viewModel.leadState.collectAsStateWithLifecycle()
     val licenceScanState by viewModel.licenceScanState.collectAsStateWithLifecycle()
     val jobAppState by viewModel.jobAppState.collectAsStateWithLifecycle()
+
+    val memberInitials = remember(customerState.profile, customerState.displayName, customerState.email) {
+        val raw = customerState.profile?.fullName?.takeIf { it.isNotBlank() }
+            ?: customerState.displayName.takeIf { it.isNotBlank() }
+            ?: customerState.email.substringBefore("@")
+        raw.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { null }
+    }
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -168,7 +184,14 @@ fun VwAppShell(
             onDismiss = {
                 activeLeadDraft = null
                 viewModel.resetLeadState()
-            }
+            },
+            prefillName = if (customerState.isSignedIn) {
+                customerState.profile?.fullName?.takeIf { it.isNotBlank() } ?: customerState.displayName
+            } else "",
+            prefillPhone = if (customerState.isSignedIn) customerState.profile?.phone.orEmpty() else "",
+            prefillEmail = if (customerState.isSignedIn) {
+                customerState.profile?.email?.takeIf { it.isNotBlank() } ?: customerState.email
+            } else ""
         )
     }
 
@@ -218,7 +241,13 @@ fun VwAppShell(
                         VwTopBar(
                             groupSettings = uiState.groupSettings,
                             selectedBranch = uiState.selectedBranch,
-                            onOpenBranchSelector = { showBranchSheet = true }
+                            onOpenBranchSelector = { showBranchSheet = true },
+                            isSignedIn = customerState.isSignedIn,
+                            memberInitials = memberInitials,
+                            onOpenProfile = {
+                                viewModel.clearCustomerMessage()
+                                navController.navigate(Routes.PROFILE)
+                            }
                         )
                     }
                 },
@@ -273,11 +302,16 @@ fun VwAppShell(
                     composable(Routes.HOME) {
                         HomeScreen(
                             uiState = uiState,
+                            customerState = customerState,
                             getBranchName = viewModel::getBranchDisplayName,
                             onNavigateShowroom = { navigateToTab(Routes.SHOWROOM) },
                             onNavigateSpecials = { navigateToTab(Routes.SPECIALS) },
                             onNavigateService = { navigateToTab(Routes.SERVICE) },
                             onNavigateRoadside = { navController.navigate(Routes.ROADSIDE) },
+                            onOpenProfile = {
+                                viewModel.clearCustomerMessage()
+                                navController.navigate(Routes.PROFILE)
+                            },
                             onOpenVehicle = { vehicleId ->
                                 navController.navigate(Routes.vehicleDetail(vehicleId))
                             },
@@ -306,6 +340,12 @@ fun VwAppShell(
                     composable(Routes.SERVICE) {
                         ServiceScreen(
                             uiState = uiState,
+                            customerState = customerState,
+                            pendingVehicle = pendingServiceVehicle,
+                            onConsumePendingVehicle = viewModel::consumePendingServiceVehicle,
+                            onSaveVehicleToGarage = { vehicle ->
+                                viewModel.saveGarageVehicle(vehicle) {}
+                            },
                             licenceScanState = licenceScanState,
                             leadState = leadState,
                             onScanLicenceDisc = viewModel::scanLicenceDisc,
@@ -330,6 +370,11 @@ fun VwAppShell(
                     composable(Routes.MORE) {
                         MoreScreen(
                             uiState = uiState,
+                            customerState = customerState,
+                            onNavigateProfile = {
+                                viewModel.clearCustomerMessage()
+                                navController.navigate(Routes.PROFILE)
+                            },
                             onNavigateRoadside = { navController.navigate(Routes.ROADSIDE) },
                             onNavigateSpotter = {
                                 viewModel.resetLeadState()
@@ -342,6 +387,27 @@ fun VwAppShell(
                                 viewModel.resetLeadState()
                                 navController.navigate(Routes.CONTACT)
                             }
+                        )
+                    }
+
+                    composable(Routes.PROFILE) {
+                        ProfileAndGarageScreen(
+                            uiState = uiState,
+                            customerState = customerState,
+                            licenceScanState = licenceScanState,
+                            onRefresh = viewModel::refreshCustomerData,
+                            onSaveProfile = viewModel::saveCustomerProfile,
+                            onSaveVehicle = viewModel::saveGarageVehicle,
+                            onDeleteVehicle = viewModel::deleteGarageVehicle,
+                            onSetPrimaryVehicle = viewModel::setPrimaryGarageVehicle,
+                            onBookServiceForVehicle = { car ->
+                                viewModel.selectVehicleForService(car)
+                                navigateToTab(Routes.SERVICE)
+                            },
+                            onScanLicenceDisc = viewModel::scanLicenceDisc,
+                            onResetScan = viewModel::resetLicenceScanState,
+                            onDeleteAllData = viewModel::deleteCustomerAccountData,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

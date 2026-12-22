@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
@@ -94,6 +95,9 @@ fun VwTopBar(
     groupSettings: GroupSettings,
     selectedBranch: Dealership?,
     onOpenBranchSelector: () -> Unit,
+    isSignedIn: Boolean = false,
+    memberInitials: String? = null,
+    onOpenProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -149,7 +153,7 @@ fun VwTopBar(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Surface(
                     onClick = onOpenBranchSelector,
@@ -160,7 +164,7 @@ fun VwTopBar(
                         .testTag("branch_selector_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -169,21 +173,69 @@ fun VwTopBar(
                             tint = VwSkyAccent,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = selectedBranch?.displayTitle ?: "Select Branch",
+                            text = selectedBranch?.displayTitle ?: "Branch",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = VwInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
                         Icon(
                             imageVector = Icons.Filled.ExpandMore,
                             contentDescription = stringResource(R.string.cd_branch_selector),
                             tint = VwSlateMuted,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
+
+                IconButton(
+                    onClick = onOpenProfile,
+                    modifier = Modifier.testTag("topbar_profile_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (isSignedIn) VwNavy else VwSurfaceOffWhite)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSignedIn) VwNavy else VwHairlineBorder,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSignedIn && !memberInitials.isNullOrBlank()) {
+                                Text(
+                                    text = memberInitials,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = VwCanvasWhite,
+                                    maxLines = 1
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Person,
+                                    contentDescription = "My Profile and Garage",
+                                    tint = if (isSignedIn) VwCanvasWhite else VwNavy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (isSignedIn) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(VwSkyAccent)
+                                    .border(1.5.dp, VwCanvasWhite, CircleShape)
+                            )
+                        }
                     }
                 }
             }
@@ -563,12 +615,15 @@ fun LeadInquirySheet(
         details: String,
         submittedBranchId: String
     ) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    prefillName: String = "",
+    prefillPhone: String = "",
+    prefillEmail: String = ""
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var fullName by remember(draft) { mutableStateOf("") }
-    var phone by remember(draft) { mutableStateOf("") }
-    var email by remember(draft) { mutableStateOf("") }
+    var fullName by remember(draft, prefillName) { mutableStateOf(prefillName) }
+    var phone by remember(draft, prefillPhone) { mutableStateOf(prefillPhone) }
+    var email by remember(draft, prefillEmail) { mutableStateOf(prefillEmail) }
     var subject by remember(draft) { mutableStateOf(draft.defaultSubject) }
     var details by remember(draft) { mutableStateOf(draft.defaultDetails) }
     var branchId by remember(draft, selectedBranch) {

@@ -23,8 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocalOffer
@@ -61,6 +63,7 @@ import com.example.data.ExternalIntents
 import com.example.data.LeadTypes
 import com.example.data.Promotion
 import com.example.data.Vehicle
+import com.example.ui.CustomerUiState
 import com.example.ui.LeadDraft
 import com.example.ui.VwUiState
 import com.example.ui.components.SectionHeader
@@ -79,11 +82,13 @@ import com.example.ui.theme.VwSurfaceOffWhite
 @Composable
 fun HomeScreen(
     uiState: VwUiState,
+    customerState: CustomerUiState,
     getBranchName: (String) -> String,
     onNavigateShowroom: () -> Unit,
     onNavigateSpecials: () -> Unit,
     onNavigateService: () -> Unit,
     onNavigateRoadside: () -> Unit,
+    onOpenProfile: () -> Unit,
     onOpenVehicle: (String) -> Unit,
     onOpenLeadSheet: (LeadDraft) -> Unit,
     modifier: Modifier = Modifier
@@ -247,6 +252,91 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("qa_roadside")
+                    )
+                }
+            }
+        }
+
+        // 2b. My Garage & Loyalty Card (Guest vs Member)
+        item {
+            val profile = customerState.profile
+            val primaryCar = customerState.primaryVehicle
+            VwOutlinedCard(
+                onClick = onOpenProfile,
+                cornerRadius = 16.dp,
+                backgroundColor = if (customerState.isSignedIn) VwNavy else VwCanvasWhite,
+                borderColor = if (customerState.isSignedIn) VwNavy else VwSkyAccent.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_loyalty_garage_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (customerState.isSignedIn) VwSkyAccent else VwSkyLight),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (customerState.isSignedIn) Icons.Filled.CardGiftcard else Icons.Filled.DirectionsCar,
+                            contentDescription = null,
+                            tint = if (customerState.isSignedIn) VwCanvasWhite else VwNavy,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (customerState.isSignedIn && profile != null) {
+                            Text(
+                                text = "${profile.tier.displayName} Member • ${profile.tier.discountPercent}% Discount Tier",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = VwCanvasWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("${profile.loyaltyPoints} pts • ${customerState.garage.size} saved ${if (customerState.garage.size == 1) "car" else "cars"}")
+                                    if (primaryCar != null) {
+                                        append(" • ${primaryCar.registrationNumber.ifBlank { primaryCar.displayTitle }}")
+                                    }
+                                },
+                                style = TabularNumTextStyle.copy(fontSize = 12.sp),
+                                color = VwSkyLight,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = "My Garage & Loyalty Discounts",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = VwNavy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Sign in with Google or continue as guest. Save your VW & earn service and parts discounts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VwSlateMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = if (customerState.isSignedIn) VwCanvasWhite else VwNavy
                     )
                 }
             }

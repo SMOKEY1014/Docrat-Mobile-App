@@ -1,0 +1,1178 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /customerProfiles/{uid} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.auth.uid == uid
+      && request.resource.data.get('loyaltyPoints', 0) == 0
+      && request.resource.data.get('serviceVisits', 0) == 0
+      && request.resource.data.get('partsPurchases', 0) == 0
+      && request.resource.data.get('loyaltyTierName', 'MEMBER') == 'MEMBER';
+      allow update: if request.auth != null && request.auth.uid == uid
+      && !request.resource.data.diff(resource.data).affectedKeys()
+      .hasAny(['loyaltyPoints', 'serviceVisits', 'partsPurchases', 'loyaltyTierName']);
+
+    match /garage/{vehicleId} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+   }
+
+    // Core helper primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBranchId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasStaffDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/staffUsers/$(request.auth.uid));
+    }
+
+    function staffData() {
+      return get(/databases/$(database)/documents/staffUsers/$(request.auth.uid)).data;
+    }
+
+    function hasActiveStaffDoc() {
+      return hasStaffDoc() && staffData().active == true;
+    }
+
+    function hasValidEscalation(roleName) {
+      return hasActiveStaffDoc()
+        && staffData().role == 'it_agent'
+        && ('activeEscalation' in staffData())
+        && staffData().activeEscalation != null
+        && staffData().activeEscalation is map
+        && staffData().activeEscalation.grantedRole == roleName
+        && staffData().activeEscalation.expiresAt is timestamp
+        && staffData().activeEscalation.expiresAt > request.time;
+    }
+
+    // Group Administrator (Group-Wide full authority)
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+          request.auth.token.email == 'smokeydhlamini@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (hasActiveStaffDoc() && staffData().role == 'admin')
+      );
+    }
+
+    // Group IT Manager (Group-Wide IT & ticket authority)
+    function isItManager() {
+      return hasActiveStaffDoc() && staffData().role == 'it_manager';
+    }
+
+    // Branch Admin / Dealer Principal (or IT Agent with active temporary branch_admin escalation)
+    function isBranchAdmin(branchId) {
+      return isValidBranchId(branchId)
+        && hasActiveStaffDoc()
+        && (
+          (staffData().role == 'branch_admin' && staffData().allocatedDealershipId == branchId) ||
+          (hasValidEscalation('branch_admin') && staffData().activeEscalation.dealershipId == branchId)
+        );
+    }
+
+    function isItAgentForBranch(branchId) {
+      return isValidBranchId(branchId)
+        && hasActiveStaffDoc()
+        && staffData().role == 'it_agent'
+        && staffData().allocatedDealershipId == branchId;
+    }
+
+    function isMarketing() {
+      return hasActiveStaffDoc()
+        && (staffData().role == 'marketing' || hasValidEscalation('marketing'));
+    }
+
+    function isAgentForBranch(branchId) {
+      return isValidBranchId(branchId)
+        && hasActiveStaffDoc()
+        && (
+          (staffData().role == 'agent' && staffData().allocatedDealershipId == branchId) ||
+          (hasValidEscalation('agent') && staffData().activeEscalation.dealershipId == branchId)
+        );
+    }
+
+    function isDeptStaffForBranch(roleName, branchId) {
+      return isValidBranchId(branchId)
+        && hasActiveStaffDoc()
+        && (
+          (staffData().role == roleName && staffData().allocatedDealershipId == branchId) ||
+          (hasValidEscalation(roleName) && staffData().activeEscalation.dealershipId == branchId)
+        );
+    }
+
+    function isValidGroupSettings(data) {
+      return data.keys().hasAll([
+          'id', 'groupName', 'legalEntity', 'fspNumber', 'complianceOfficer',
+          'complianceEmail', 'vwRoadsideTollFree', 'vwRoadsideCrossBorder',
+          'testDriveHoursSummary', 'groupLogoSrc', 'emblemLogoSrc', 'youtubeUrl',
+          'defaultBranchId', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'groupName', 'legalEntity', 'fspNumber', 'complianceOfficer',
+          'complianceEmail', 'vwRoadsideTollFree', 'vwRoadsideCrossBorder',
+          'testDriveHoursSummary', 'groupLogoSrc', 'emblemLogoSrc', 'youtubeUrl',
+          'defaultBranchId', 'defaultNotifyEmail',
+          'primarySiteUrl', 'smtpHost', 'smtpPort', 'smtpUser', 'smtpFrom',
+          'smtpPassEnvKey', 'licenceScannerEnabled', 'autotraderSyncDefault',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.id == 'main'
+        && data.groupName is string && data.groupName.size() >= 2 && data.groupName.size() <= 120
+        && data.legalEntity is string && data.legalEntity.size() >= 2 && data.legalEntity.size() <= 140
+        && data.fspNumber is string && data.fspNumber.size() >= 2 && data.fspNumber.size() <= 30
+        && data.complianceOfficer is string && data.complianceOfficer.size() >= 2 && data.complianceOfficer.size() <= 120
+        && data.complianceEmail is string && data.complianceEmail.size() >= 5 && data.complianceEmail.size() <= 140
+        && data.vwRoadsideTollFree is string && data.vwRoadsideTollFree.size() >= 5 && data.vwRoadsideTollFree.size() <= 40
+        && data.vwRoadsideCrossBorder is string && data.vwRoadsideCrossBorder.size() >= 5 && data.vwRoadsideCrossBorder.size() <= 40
+        && data.testDriveHoursSummary is string && data.testDriveHoursSummary.size() >= 5 && data.testDriveHoursSummary.size() <= 160
+        && data.groupLogoSrc is string && data.groupLogoSrc.size() <= 500
+        && data.emblemLogoSrc is string && data.emblemLogoSrc.size() <= 500
+        && data.youtubeUrl is string && data.youtubeUrl.size() <= 300
+        && isValidBranchId(data.defaultBranchId)
+        && (!('defaultNotifyEmail' in data) || (data.defaultNotifyEmail is string && data.defaultNotifyEmail.size() <= 140))
+        && (!('primarySiteUrl' in data) || (data.primarySiteUrl is string && data.primarySiteUrl.size() <= 300))
+        && (!('smtpHost' in data) || (data.smtpHost is string && data.smtpHost.size() <= 140))
+        && (!('smtpPort' in data) || (data.smtpPort is number && data.smtpPort >= 1 && data.smtpPort <= 65535))
+        && (!('smtpUser' in data) || (data.smtpUser is string && data.smtpUser.size() <= 140))
+        && (!('smtpFrom' in data) || (data.smtpFrom is string && data.smtpFrom.size() <= 180))
+        && (!('smtpPassEnvKey' in data) || (data.smtpPassEnvKey is string && data.smtpPassEnvKey.size() <= 60 && (data.smtpPassEnvKey == '' || data.smtpPassEnvKey.matches('^SMTP_PASS(?:_[A-Z0-9_]{1,40})?$'))))
+        && (!('licenceScannerEnabled' in data) || data.licenceScannerEnabled is bool)
+        && (!('autotraderSyncDefault' in data) || data.autotraderSyncDefault is bool)
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidDealership(data, branchParam) {
+      return data.keys().hasAll([
+          'id', 'name', 'shortName', 'legalEntity', 'fspNumber', 'domain',
+          'receptionNumber', 'whatsappNumber', 'email', 'physicalAddress',
+          'postalAddress', 'city', 'province', 'salesHours', 'serviceHours',
+          'roadsideAssist', 'vwFinancialServices', 'volkswagensure',
+          'mapEmbedUrl', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'shortName', 'referenceCode', 'legalEntity', 'fspNumber', 'domain',
+          'receptionNumber', 'whatsappNumber', 'email', 'physicalAddress',
+          'postalAddress', 'city', 'province', 'salesHours', 'serviceHours',
+          'roadsideAssist', 'vwFinancialServices', 'volkswagensure',
+          'mapEmbedUrl', 'facebookUrl', 'instagramUrl', 'youtubeUrl',
+          'autotraderDealerId', 'autotraderUrl', 'syncEnabled',
+          'archived', 'sortOrder',
+          'salesNotifyEmail', 'serviceNotifyEmail', 'partsNotifyEmail',
+          'financeNotifyEmail', 'generalNotifyEmail',
+          'smtpHost', 'smtpPort', 'smtpUser', 'smtpFrom',
+          'defaultNotifyEmail', 'smtpPassEnvKey',
+          'updatedAt', 'updatedBy'
+        ])
+        && isValidBranchId(data.id) && data.id == branchParam
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 120
+        && data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 60
+        && (!('referenceCode' in data) || (data.referenceCode is string && data.referenceCode.size() <= 10))
+        && data.legalEntity is string && data.legalEntity.size() >= 2 && data.legalEntity.size() <= 140
+        && data.fspNumber is string && data.fspNumber.size() >= 2 && data.fspNumber.size() <= 30
+        && data.domain is string && data.domain.size() >= 3 && data.domain.size() <= 120
+        && data.receptionNumber is string && data.receptionNumber.size() >= 5 && data.receptionNumber.size() <= 40
+        && data.whatsappNumber is string && data.whatsappNumber.size() <= 40
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 140
+        && data.physicalAddress is string && data.physicalAddress.size() >= 5 && data.physicalAddress.size() <= 200
+        && data.postalAddress is string && data.postalAddress.size() <= 160
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.province is string && data.province.size() >= 2 && data.province.size() <= 80
+        && data.salesHours is string && data.salesHours.size() >= 5 && data.salesHours.size() <= 160
+        && data.serviceHours is string && data.serviceHours.size() >= 5 && data.serviceHours.size() <= 160
+        && data.roadsideAssist is string && data.roadsideAssist.size() >= 5 && data.roadsideAssist.size() <= 40
+        && data.vwFinancialServices is string && data.vwFinancialServices.size() >= 5 && data.vwFinancialServices.size() <= 40
+        && data.volkswagensure is string && data.volkswagensure.size() >= 5 && data.volkswagensure.size() <= 40
+        && data.mapEmbedUrl is string && data.mapEmbedUrl.size() <= 600
+        && (!('facebookUrl' in data) || (data.facebookUrl is string && data.facebookUrl.size() <= 300))
+        && (!('instagramUrl' in data) || (data.instagramUrl is string && data.instagramUrl.size() <= 300))
+        && (!('youtubeUrl' in data) || (data.youtubeUrl is string && data.youtubeUrl.size() <= 300))
+        && (!('autotraderDealerId' in data) || (data.autotraderDealerId is string && data.autotraderDealerId.size() <= 30))
+        && (!('autotraderUrl' in data) || (data.autotraderUrl is string && data.autotraderUrl.size() <= 300 && (data.autotraderUrl == '' || data.autotraderUrl.matches('^https://(www\\.)?autotrader\\.co\\.za/dealer/.*$'))))
+        && (!('syncEnabled' in data) || data.syncEnabled is bool)
+        && (!('archived' in data) || data.archived is bool)
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000))
+        && (!('salesNotifyEmail' in data) || (data.salesNotifyEmail is string && data.salesNotifyEmail.size() <= 140))
+        && (!('serviceNotifyEmail' in data) || (data.serviceNotifyEmail is string && data.serviceNotifyEmail.size() <= 140))
+        && (!('partsNotifyEmail' in data) || (data.partsNotifyEmail is string && data.partsNotifyEmail.size() <= 140))
+        && (!('financeNotifyEmail' in data) || (data.financeNotifyEmail is string && data.financeNotifyEmail.size() <= 140))
+        && (!('generalNotifyEmail' in data) || (data.generalNotifyEmail is string && data.generalNotifyEmail.size() <= 140))
+        && (!('smtpHost' in data) || (data.smtpHost is string && data.smtpHost.size() <= 140))
+        && (!('smtpPort' in data) || (data.smtpPort is number && data.smtpPort >= 1 && data.smtpPort <= 65535))
+        && (!('smtpUser' in data) || (data.smtpUser is string && data.smtpUser.size() <= 140))
+        && (!('smtpFrom' in data) || (data.smtpFrom is string && data.smtpFrom.size() <= 180))
+        && (!('defaultNotifyEmail' in data) || (data.defaultNotifyEmail is string && data.defaultNotifyEmail.size() <= 140))
+        && (!('smtpPassEnvKey' in data) || (data.smtpPassEnvKey is string && data.smtpPassEnvKey.size() <= 60 && (data.smtpPassEnvKey == '' || data.smtpPassEnvKey.matches('^SMTP_PASS(?:_[A-Z0-9_]{1,40})?$'))))
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'make', 'model', 'year', 'price', 'monthlyFrom', 'mileage',
+          'transmission', 'fuelType', 'category', 'bodyStyle', 'powerKw',
+          'fuelEconomy', 'colour', 'images', 'homeDealershipId', 'status',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'make', 'model', 'year', 'price', 'monthlyFrom', 'mileage',
+          'transmission', 'fuelType', 'category', 'bodyStyle', 'powerKw',
+          'fuelEconomy', 'colour', 'images', 'homeDealershipId', 'status',
+          'source', 'externalListingId', 'dealerId', 'variant', 'priceFormatted',
+          'canonicalUrl', 'lastSyncedAt', 'createdAt', 'updatedAt', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.make is string && data.make.size() >= 2 && data.make.size() <= 60
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 100
+        && data.year is number && data.year >= 1990 && data.year <= 2100
+        && data.price is number && data.price >= 0
+        && data.monthlyFrom is number && data.monthlyFrom >= 0
+        && data.mileage is number && data.mileage >= 0 && data.mileage <= 2000000
+        && data.transmission is string && data.transmission.size() >= 2 && data.transmission.size() <= 60
+        && data.fuelType is string && data.fuelType.size() >= 2 && data.fuelType.size() <= 40
+        && data.category in ['New', 'Demo', 'MasterCars', 'Used']
+        && data.bodyStyle in ['Hatchbacks & Sedans', 'SUVs', 'Commercial']
+        && data.powerKw is string && data.powerKw.size() >= 2 && data.powerKw.size() <= 40
+        && data.fuelEconomy is string && data.fuelEconomy.size() >= 2 && data.fuelEconomy.size() <= 40
+        && data.colour is string && data.colour.size() >= 2 && data.colour.size() <= 60
+        && data.images is list && data.images.size() >= 1 && data.images.size() <= 10
+        && data.images[0] is string && data.images[0].size() >= 5 && data.images[0].size() <= 500
+        && isValidBranchId(data.homeDealershipId)
+        && data.status in ['available', 'reserved', 'sold']
+        && (!('source' in data) || data.source in ['autotrader', 'manual'])
+        && (!('externalListingId' in data) || (data.externalListingId is string && data.externalListingId.size() <= 60))
+        && (!('dealerId' in data) || (data.dealerId is string && data.dealerId.size() <= 30))
+        && (!('variant' in data) || (data.variant is string && data.variant.size() <= 140))
+        && (!('priceFormatted' in data) || (data.priceFormatted is string && data.priceFormatted.size() <= 40))
+        && (!('canonicalUrl' in data) || (data.canonicalUrl is string && data.canonicalUrl.size() <= 400))
+        && (!('lastSyncedAt' in data) || data.lastSyncedAt == null || data.lastSyncedAt == request.time || data.lastSyncedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPromotion(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'type', 'description', 'imageUrl', 'validUntil',
+          'scope', 'dealershipId', 'active', 'vehicleName', 'offerPrice',
+          'monthlyFrom', 'eventTime', 'location', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'type', 'description', 'imageUrl', 'mediaType', 'validUntil',
+          'scope', 'dealershipId', 'active', 'vehicleName', 'offerPrice',
+          'monthlyFrom', 'eventTime', 'location', 'updatedAt', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.type in ['special', 'event', 'competition']
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 1000
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 500
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+        && data.validUntil is string && data.validUntil.size() == 10 && data.validUntil.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.scope in ['MASTER', 'BRANCH']
+        && (
+          (data.scope == 'MASTER' && data.dealershipId == null) ||
+          (data.scope == 'BRANCH' && isValidBranchId(data.dealershipId))
+        )
+        && data.active is bool
+        && data.vehicleName is string && data.vehicleName.size() <= 120
+        && data.offerPrice is number && data.offerPrice >= 0
+        && data.monthlyFrom is number && data.monthlyFrom >= 0
+        && data.eventTime is string && data.eventTime.size() <= 60
+        && data.location is string && data.location.size() <= 140
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidNews(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'publishedDate', 'readTime', 'excerpt',
+          'bodyText', 'featured', 'archived', 'imageSrc', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'publishedDate', 'readTime', 'excerpt',
+          'bodyText', 'featured', 'archived', 'imageSrc', 'updatedAt', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 180
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.publishedDate is string && data.publishedDate.size() >= 4 && data.publishedDate.size() <= 60
+        && data.readTime is string && data.readTime.size() >= 3 && data.readTime.size() <= 30
+        && data.excerpt is string && data.excerpt.size() >= 10 && data.excerpt.size() <= 400
+        && data.bodyText is string && data.bodyText.size() >= 10 && data.bodyText.size() <= 6000
+        && data.featured is bool
+        && data.archived is bool
+        && data.imageSrc is string && data.imageSrc.size() >= 5 && data.imageSrc.size() <= 500
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'id', 'leadType', 'fullName', 'phone', 'email', 'subject', 'details',
+          'submittedAtDealershipId', 'homeDealershipId', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'leadType', 'fullName', 'phone', 'email', 'subject', 'details',
+          'submittedAtDealershipId', 'homeDealershipId', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.leadType in ['test-drive', 'service', 'parts', 'spotter', 'finance', 'vehicle-inquiry', 'contact', 'event-rsvp', 'competition-entry']
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 140
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
+        && data.details is string && data.details.size() <= 6000
+        && isValidBranchId(data.submittedAtDealershipId)
+        && (data.homeDealershipId == null || isValidBranchId(data.homeDealershipId))
+        && data.status in ['new', 'contacted', 'archived']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminDoc(data, uidParam) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'addedAt'])
+        && isValidId(data.uid) && data.uid == uidParam
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 140
+        && data.role == 'admin'
+        && data.addedAt == request.time;
+    }
+
+    function isValidActiveEscalationMap(esc) {
+      return esc.keys().hasAll(['ticketId', 'grantedRole', 'dealershipId', 'expiresAt', 'grantedBy'])
+        && esc.keys().hasOnly(['ticketId', 'grantedRole', 'dealershipId', 'expiresAt', 'grantedBy'])
+        && isValidId(esc.ticketId)
+        && esc.grantedRole in ['branch_admin', 'agent', 'parts', 'service', 'marketing']
+        && (
+          (esc.grantedRole == 'marketing' && (esc.dealershipId == null || isValidBranchId(esc.dealershipId))) ||
+          (esc.grantedRole in ['branch_admin', 'agent', 'parts', 'service'] && isValidBranchId(esc.dealershipId))
+        )
+        && esc.expiresAt is timestamp
+        && esc.expiresAt > request.time
+        && isValidId(esc.grantedBy);
+    }
+
+    function isValidStaffUser(data, uidParam) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'phone', 'email', 'role', 'allocatedDealershipId',
+          'mustChangePassword', 'active', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'phone', 'email', 'role', 'allocatedDealershipId',
+          'mustChangePassword', 'active', 'activeEscalation',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isValidId(data.uid) && data.uid == uidParam
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 140
+        && data.role in ['admin', 'branch_admin', 'it_manager', 'it_agent', 'agent', 'parts', 'marketing', 'service']
+        && (
+          (data.role in ['admin', 'it_manager', 'marketing'] && (data.allocatedDealershipId == null || isValidBranchId(data.allocatedDealershipId))) ||
+          (data.role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service'] && isValidBranchId(data.allocatedDealershipId))
+        )
+        && data.mustChangePassword is bool
+        && data.active is bool
+        && (!('activeEscalation' in data) || data.activeEscalation == null || (data.role == 'it_agent' && isValidActiveEscalationMap(data.activeEscalation)))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time
+        && data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidItTicket(data) {
+      return data.keys().hasAll([
+          'id', 'requesterUid', 'requesterName', 'requesterEmail', 'requesterBranchId',
+          'targetDealershipId', 'requestedRole', 'requestedDurationMinutes',
+          'title', 'reason', 'status', 'reviewNote', 'reviewedByUid', 'reviewedByName',
+          'approvedAt', 'expiresAt', 'resolvedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'requesterUid', 'requesterName', 'requesterEmail', 'requesterBranchId',
+          'targetDealershipId', 'requestedRole', 'requestedDurationMinutes',
+          'category', 'priority', 'targetUserUid', 'targetUserName', 'comments',
+          'title', 'reason', 'status', 'reviewNote', 'reviewedByUid', 'reviewedByName',
+          'approvedAt', 'expiresAt', 'resolvedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.requesterUid)
+        && data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 120
+        && data.requesterEmail is string && data.requesterEmail.size() >= 5 && data.requesterEmail.size() <= 140
+        && isValidBranchId(data.requesterBranchId)
+        && data.requestedRole in ['branch_admin', 'agent', 'parts', 'service', 'marketing']
+        && (
+          (data.requestedRole == 'marketing' && (data.targetDealershipId == null || isValidBranchId(data.targetDealershipId))) ||
+          (data.requestedRole in ['branch_admin', 'agent', 'parts', 'service'] && isValidBranchId(data.targetDealershipId))
+        )
+        && data.requestedDurationMinutes is number && data.requestedDurationMinutes >= 5 && data.requestedDurationMinutes <= 1440
+        && (!('category' in data) || data.category in ['Role Escalation', 'API / Sync Issue', 'Email / SMTP', 'Branch Config', 'Access Reset'])
+        && (!('priority' in data) || data.priority in ['low', 'medium', 'high', 'critical'])
+        && (!('targetUserUid' in data) || data.targetUserUid == null || isValidId(data.targetUserUid))
+        && (!('targetUserName' in data) || data.targetUserName == null || (data.targetUserName is string && data.targetUserName.size() <= 120))
+        && (!('comments' in data) || (data.comments is list && data.comments.size() <= 25))
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 2000
+        && data.status in ['open', 'approved_temporary', 'resolved', 'rejected', 'revoked']
+        && data.reviewNote is string && data.reviewNote.size() <= 1000
+        && (data.reviewedByUid == null || isValidId(data.reviewedByUid))
+        && (data.reviewedByName == null || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (data.approvedAt == null || data.approvedAt is timestamp)
+        && (data.expiresAt == null || data.expiresAt is timestamp)
+        && (data.resolvedAt == null || data.resolvedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSystemIntegrations(data) {
+      return data.keys().hasAll([
+          'id', 'autotraderScheduleMode', 'autotraderAutoReconcile', 'licenceScannerEnabled',
+          'lastSyncAtIso', 'lastSyncStatus', 'lastSyncErrorCount',
+          'syncHistory', 'domainChecklist', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'autotraderScheduleMode', 'autotraderAutoReconcile', 'licenceScannerEnabled',
+          'lastSyncAtIso', 'lastSyncStatus', 'lastSyncErrorCount',
+          'syncHistory', 'domainChecklist', 'updatedAt', 'updatedBy'
+        ])
+        && data.id == 'integrations'
+        && data.autotraderScheduleMode in ['manual', 'every_6h', 'daily', 'weekly']
+        && data.autotraderAutoReconcile is bool
+        && data.licenceScannerEnabled is bool
+        && data.lastSyncAtIso is string && data.lastSyncAtIso.size() <= 64
+        && data.lastSyncStatus in ['idle', 'success', 'partial', 'error']
+        && data.lastSyncErrorCount is number && data.lastSyncErrorCount >= 0 && data.lastSyncErrorCount <= 10000
+        && data.syncHistory is list && data.syncHistory.size() <= 15
+        && data.domainChecklist is list && data.domainChecklist.size() <= 25
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSystemEmail(data) {
+      return data.keys().hasAll([
+          'id', 'smtpHost', 'smtpPort', 'smtpUser', 'smtpFrom', 'replyToEmail',
+          'defaultNotifyEmail', 'smtpPassEnvKey', 'requireTls', 'leadAlertsEnabled',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'smtpHost', 'smtpPort', 'smtpUser', 'smtpFrom', 'replyToEmail',
+          'defaultNotifyEmail', 'smtpPassEnvKey', 'requireTls', 'leadAlertsEnabled',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.id == 'email'
+        && data.smtpHost is string && data.smtpHost.size() <= 140
+        && data.smtpPort is number && data.smtpPort >= 1 && data.smtpPort <= 65535
+        && data.smtpUser is string && data.smtpUser.size() <= 140
+        && data.smtpFrom is string && data.smtpFrom.size() <= 180
+        && data.replyToEmail is string && data.replyToEmail.size() <= 140
+        && data.defaultNotifyEmail is string && data.defaultNotifyEmail.size() <= 140
+        && data.smtpPassEnvKey is string && data.smtpPassEnvKey.size() <= 60
+        && (data.smtpPassEnvKey == '' || data.smtpPassEnvKey.matches('^SMTP_PASS(?:_[A-Z0-9_]{1,40})?$'))
+        && data.requireTls is bool
+        && data.leadAlertsEnabled is bool
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorName', 'actorEmail', 'actorRole',
+          'action', 'targetType', 'targetId', 'branchId', 'details', 'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorName', 'actorEmail', 'actorRole',
+          'action', 'targetType', 'targetId', 'branchId', 'details', 'timestamp'
+        ])
+        && isValidId(data.id) && data.id == logId
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 140
+        && data.actorRole in ['admin', 'branch_admin', 'it_manager', 'it_agent', 'agent', 'parts', 'marketing', 'service']
+        && data.action in [
+          'staff_created', 'staff_updated', 'staff_removed', 'password_reset', 'two_factor_updated',
+          'system_integrations_updated', 'system_email_updated', 'branch_config_updated',
+          'autotrader_sync', 'popia_archive', 'popia_purge',
+          'it_ticket_created', 'it_ticket_comment', 'it_ticket_approved',
+          'it_ticket_resolved', 'it_ticket_rejected', 'it_ticket_revoked'
+        ]
+        && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && (data.branchId == null || isValidBranchId(data.branchId))
+        && data.details is string && data.details.size() <= 2000
+        && data.timestamp == request.time;
+    }
+
+    function isValidJobOpening(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'department', 'dealershipId', 'locationLabel', 'employmentType',
+          'closingDate', 'summary', 'responsibilities', 'requirements', 'applicationMode',
+          'externalApplyUrl', 'requiresLicence', 'licenceDescription', 'active',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'department', 'dealershipId', 'locationLabel', 'employmentType',
+          'closingDate', 'summary', 'responsibilities', 'requirements', 'applicationMode',
+          'externalApplyUrl', 'requiresLicence', 'licenceDescription', 'active',
+          'updatedAt', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.department is string && data.department.size() >= 2 && data.department.size() <= 80
+        && (data.dealershipId == null || isValidBranchId(data.dealershipId))
+        && data.locationLabel is string && data.locationLabel.size() >= 2 && data.locationLabel.size() <= 140
+        && data.employmentType in ['Full-Time', 'Part-Time', 'Apprenticeship', 'Fixed-Term']
+        && data.closingDate is string && data.closingDate.size() == 10 && data.closingDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 600
+        && data.responsibilities is string && data.responsibilities.size() <= 4000
+        && data.requirements is string && data.requirements.size() >= 5 && data.requirements.size() <= 4000
+        && data.applicationMode in ['internal', 'external']
+        && data.externalApplyUrl is string && data.externalApplyUrl.size() <= 500
+        && (
+          (data.applicationMode == 'internal' && (data.externalApplyUrl == '' || data.externalApplyUrl.matches('^https?://.*$'))) ||
+          (data.applicationMode == 'external' && data.externalApplyUrl.size() >= 10 && data.externalApplyUrl.matches('^https?://.*$'))
+        )
+        && data.requiresLicence is bool
+        && data.licenceDescription is string && data.licenceDescription.size() <= 200
+        && data.active is bool
+        && data.updatedAt == request.time
+        && data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidCareerDocRef(docRef) {
+      return docRef is map
+        && docRef.keys().hasAll(['url', 'fileName', 'mimeType', 'sizeBytes'])
+        && docRef.keys().hasOnly(['url', 'fileName', 'mimeType', 'sizeBytes'])
+        && docRef.url is string && docRef.url.size() >= 18 && docRef.url.size() <= 300
+        && docRef.url.matches('^/api/career-doc/[a-zA-Z0-9._-]+$')
+        && docRef.fileName is string && docRef.fileName.size() >= 1 && docRef.fileName.size() <= 180
+        && docRef.mimeType is string && docRef.mimeType.size() >= 3 && docRef.mimeType.size() <= 120
+        && docRef.sizeBytes is number && docRef.sizeBytes >= 1 && docRef.sizeBytes <= 10485760;
+    }
+
+    function isValidJobApplication(data) {
+      return data.keys().hasAll([
+          'id', 'jobId', 'jobTitle', 'branchId', 'fullName', 'email', 'phone',
+          'idNumber', 'cityOrSuburb', 'yearsExperience', 'highestQualification',
+          'driversLicenceCode', 'coverNote', 'resumeDoc', 'qualificationDoc',
+          'idCopyDoc', 'licenceDoc', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'jobId', 'jobTitle', 'branchId', 'fullName', 'email', 'phone',
+          'idNumber', 'cityOrSuburb', 'yearsExperience', 'highestQualification',
+          'driversLicenceCode', 'coverNote', 'resumeDoc', 'qualificationDoc',
+          'idCopyDoc', 'licenceDoc', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.jobId)
+        && data.jobTitle is string && data.jobTitle.size() >= 3 && data.jobTitle.size() <= 160
+        && (data.branchId == null || isValidBranchId(data.branchId))
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 140
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30
+        && data.idNumber is string && data.idNumber.size() >= 5 && data.idNumber.size() <= 40
+        && data.cityOrSuburb is string && data.cityOrSuburb.size() >= 2 && data.cityOrSuburb.size() <= 120
+        && data.yearsExperience is number && data.yearsExperience >= 0 && data.yearsExperience <= 60
+        && data.highestQualification is string && data.highestQualification.size() >= 2 && data.highestQualification.size() <= 140
+        && data.driversLicenceCode is string && data.driversLicenceCode.size() <= 80
+        && data.coverNote is string && data.coverNote.size() <= 4000
+        && isValidCareerDocRef(data.resumeDoc)
+        && isValidCareerDocRef(data.qualificationDoc)
+        && isValidCareerDocRef(data.idCopyDoc)
+        && (data.licenceDoc == null || isValidCareerDocRef(data.licenceDoc))
+        && data.status in ['new', 'shortlisted', 'interview', 'rejected', 'archived']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserSecurity(data, uidParam) {
+      return data.keys().hasAll([
+          'uid', 'totpEnabled', 'totpSecretEnc', 'emailOtpEnabled', 'preferredMethod',
+          'lastVerifiedAtMs', 'lastVerifiedDaySast', 'lastLogoutAtMs',
+          'lastUsedTotpStep', 'lastConsumedEmailNonce', 'integrityTag',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'totpEnabled', 'totpSecretEnc', 'emailOtpEnabled', 'preferredMethod',
+          'lastVerifiedAtMs', 'lastVerifiedDaySast', 'lastLogoutAtMs',
+          'lastUsedTotpStep', 'lastConsumedEmailNonce', 'integrityTag',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid) && data.uid == uidParam
+        && data.totpEnabled is bool
+        && data.totpSecretEnc is string && data.totpSecretEnc.size() <= 500
+        && data.emailOtpEnabled is bool
+        && data.preferredMethod in ['totp', 'email']
+        && data.lastVerifiedAtMs is number && data.lastVerifiedAtMs >= 0
+        && data.lastVerifiedDaySast is string && data.lastVerifiedDaySast.size() <= 10
+        && data.lastLogoutAtMs is number && data.lastLogoutAtMs >= 0
+        && data.lastUsedTotpStep is number && data.lastUsedTotpStep >= 0
+        && data.lastConsumedEmailNonce is string && data.lastConsumedEmailNonce.size() <= 128
+        && data.integrityTag is string && data.integrityTag.size() >= 16 && data.integrityTag.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Connection health check doc (read-only single doc)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Corporate Dealership Group configuration ("main")
+    match /groupSettings/{docId} {
+      allow get: if docId == 'main';
+      allow list: if false;
+      allow create, update: if isAdmin() && docId == 'main' && isValidGroupSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Group IT Infrastructure, API Integration & SMTP Metadata (/systemSettings/integrations & /systemSettings/email)
+    match /systemSettings/{docId} {
+      allow get: if isSignedIn() && (
+        isAdmin() ||
+        isItManager() ||
+        (hasActiveStaffDoc() && staffData().role == 'it_agent')
+      );
+      allow list: if false;
+      allow create, update: if (isAdmin() || isItManager()) && (
+        (docId == 'integrations' && isValidSystemIntegrations(incoming())) ||
+        (docId == 'email' && isValidSystemEmail(incoming()))
+      );
+      allow delete: if false;
+    }
+
+    // Immutable IT, IAM, Integration & POPIA Audit Trail
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        isAdmin() ||
+        isItManager() ||
+        (existing().branchId != null && isItAgentForBranch(existing().branchId))
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isItManager() ||
+        (resource.data.branchId != null && isItAgentForBranch(resource.data.branchId))
+      );
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && (
+          isAdmin() ||
+          isItManager() ||
+          (incoming().branchId != null && isItAgentForBranch(incoming().branchId)) ||
+          (incoming().branchId != null && isBranchAdmin(incoming().branchId))
+        );
+      allow update, delete: if false;
+    }
+
+    // Dynamic Dealership branches (supports 1, 2, 3, 4+ active and archived branches)
+    match /dealerships/{branchId} {
+      allow get: if isValidBranchId(branchId);
+      allow list: if resource.data.archived == false
+        || isAdmin()
+        || isItManager()
+        || isItAgentForBranch(resource.data.id);
+      allow create: if (isAdmin() || isItManager())
+        && isValidBranchId(branchId)
+        && isValidDealership(incoming(), branchId);
+      allow update: if (
+          isAdmin() ||
+          isItManager() ||
+          isBranchAdmin(branchId) ||
+          (isItAgentForBranch(branchId) && incoming().archived == existing().archived)
+        )
+        && isValidBranchId(branchId)
+        && isValidDealership(incoming(), branchId);
+      allow delete: if isAdmin() && isValidBranchId(branchId);
+    }
+
+    // Master Group Stock shared across dealership sites
+    // Separation of duties: IT Manager can only write AutoTrader feed sync listings (source == 'autotrader'), never manual stock or deletes.
+    // IT Agent has full branch-scoped vehicle CRUD & AutoTrader sync for their own allocated branch.
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && (
+        existing().status == 'available' ||
+        isAdmin() ||
+        isItManager() ||
+        isBranchAdmin(existing().homeDealershipId) ||
+        isItAgentForBranch(existing().homeDealershipId) ||
+        isAgentForBranch(existing().homeDealershipId)
+      );
+      allow list: if
+        resource.data.status == 'available' ||
+        isAdmin() ||
+        isItManager() ||
+        isBranchAdmin(resource.data.homeDealershipId) ||
+        isItAgentForBranch(resource.data.homeDealershipId) ||
+        isAgentForBranch(resource.data.homeDealershipId);
+      allow create: if isValidId(vehicleId)
+        && incoming().id == vehicleId
+        && incoming().createdAt == request.time
+        && isValidVehicle(incoming())
+        && (
+          isAdmin() ||
+          (isItManager() && ('source' in incoming()) && incoming().source == 'autotrader') ||
+          isBranchAdmin(incoming().homeDealershipId) ||
+          isItAgentForBranch(incoming().homeDealershipId) ||
+          (isAgentForBranch(incoming().homeDealershipId) && (!('source' in incoming()) || incoming().source == 'manual'))
+        );
+      allow update: if isValidId(vehicleId)
+        && incoming().id == existing().id
+        && (
+          (('createdAt' in existing()) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+        )
+        && isValidVehicle(incoming())
+        && (
+          isAdmin() ||
+          (isItManager()
+            && (
+              (('source' in existing()) && existing().source == 'autotrader') ||
+              (!('source' in existing()) && existing().id.matches('^at_.*$'))
+            )
+            && ('source' in incoming()) && incoming().source == 'autotrader') ||
+          (isBranchAdmin(existing().homeDealershipId) && incoming().homeDealershipId == existing().homeDealershipId) ||
+          (isItAgentForBranch(existing().homeDealershipId) && incoming().homeDealershipId == existing().homeDealershipId) ||
+          (isAgentForBranch(existing().homeDealershipId)
+            && incoming().homeDealershipId == existing().homeDealershipId
+            && (!('source' in incoming()) || incoming().source == 'manual'))
+        );
+      allow delete: if isValidId(vehicleId)
+        && (
+          isAdmin() ||
+          isBranchAdmin(existing().homeDealershipId) ||
+          isItAgentForBranch(existing().homeDealershipId) ||
+          (isAgentForBranch(existing().homeDealershipId) && (!('source' in existing()) || existing().source == 'manual'))
+        );
+    }
+
+    // Scoped Specials, Events & Competitions (Marketing & Sales/Branch Ops — strictly separated from IT Manager)
+    match /promotions/{promotionId} {
+      allow get: if isValidId(promotionId) && (
+        existing().active == true ||
+        isAdmin() ||
+        isMarketing() ||
+        (existing().scope == 'BRANCH' && isBranchAdmin(existing().dealershipId)) ||
+        (existing().scope == 'BRANCH' && isItAgentForBranch(existing().dealershipId)) ||
+        (existing().scope == 'BRANCH' && isAgentForBranch(existing().dealershipId)) ||
+        (existing().scope == 'BRANCH' && existing().type == 'special' && (
+          isDeptStaffForBranch('parts', existing().dealershipId) ||
+          isDeptStaffForBranch('service', existing().dealershipId)
+        ))
+      );
+      allow list: if
+        resource.data.active == true ||
+        isAdmin() ||
+        isMarketing() ||
+        (resource.data.scope == 'BRANCH' && isBranchAdmin(resource.data.dealershipId)) ||
+        (resource.data.scope == 'BRANCH' && isItAgentForBranch(resource.data.dealershipId)) ||
+        (resource.data.scope == 'BRANCH' && isAgentForBranch(resource.data.dealershipId)) ||
+        (resource.data.scope == 'BRANCH' && resource.data.type == 'special' && (
+          isDeptStaffForBranch('parts', resource.data.dealershipId) ||
+          isDeptStaffForBranch('service', resource.data.dealershipId)
+        ));
+      allow create: if isValidId(promotionId)
+        && incoming().id == promotionId
+        && isValidPromotion(incoming())
+        && (
+          isAdmin() ||
+          isMarketing() ||
+          (incoming().scope == 'BRANCH' && isBranchAdmin(incoming().dealershipId)) ||
+          (incoming().scope == 'BRANCH' && isItAgentForBranch(incoming().dealershipId)) ||
+          (incoming().scope == 'BRANCH' && incoming().type in ['special', 'event'] && isAgentForBranch(incoming().dealershipId)) ||
+          (incoming().scope == 'BRANCH' && incoming().type == 'special' && (
+            isDeptStaffForBranch('parts', incoming().dealershipId) ||
+            isDeptStaffForBranch('service', incoming().dealershipId)
+          ))
+        );
+      allow update: if isValidId(promotionId)
+        && incoming().id == existing().id
+        && isValidPromotion(incoming())
+        && (
+          isAdmin() ||
+          isMarketing() ||
+          (existing().scope == 'BRANCH'
+            && incoming().scope == 'BRANCH'
+            && incoming().dealershipId == existing().dealershipId
+            && isBranchAdmin(existing().dealershipId)) ||
+          (existing().scope == 'BRANCH'
+            && incoming().scope == 'BRANCH'
+            && incoming().dealershipId == existing().dealershipId
+            && isItAgentForBranch(existing().dealershipId)) ||
+          (existing().scope == 'BRANCH'
+            && incoming().scope == 'BRANCH'
+            && existing().type in ['special', 'event']
+            && incoming().type in ['special', 'event']
+            && isAgentForBranch(existing().dealershipId)
+            && incoming().dealershipId == existing().dealershipId) ||
+          (existing().scope == 'BRANCH'
+            && incoming().scope == 'BRANCH'
+            && existing().type == 'special'
+            && incoming().type == 'special'
+            && incoming().dealershipId == existing().dealershipId
+            && (
+              isDeptStaffForBranch('parts', existing().dealershipId) ||
+              isDeptStaffForBranch('service', existing().dealershipId)
+            ))
+        );
+      allow delete: if isValidId(promotionId)
+        && (
+          isAdmin() ||
+          isMarketing() ||
+          (existing().scope == 'BRANCH' && isBranchAdmin(existing().dealershipId)) ||
+          (existing().scope == 'BRANCH' && isItAgentForBranch(existing().dealershipId)) ||
+          (existing().scope == 'BRANCH' && existing().type in ['special', 'event'] && isAgentForBranch(existing().dealershipId)) ||
+          (existing().scope == 'BRANCH' && existing().type == 'special' && (
+            isDeptStaffForBranch('parts', existing().dealershipId) ||
+            isDeptStaffForBranch('service', existing().dealershipId)
+          ))
+        );
+    }
+
+    // Motoring News (Admin + Marketing manage group-wide; strictly separated from IT Manager)
+    match /news/{articleId} {
+      allow get: if isValidId(articleId) && (existing().archived == false || isAdmin() || isMarketing());
+      allow list: if resource.data.archived == false || isAdmin() || isMarketing();
+      allow create: if (isAdmin() || isMarketing()) && isValidId(articleId) && incoming().id == articleId && isValidNews(incoming());
+      allow update: if (isAdmin() || isMarketing()) && isValidId(articleId) && incoming().id == existing().id && isValidNews(incoming());
+      allow delete: if (isAdmin() || isMarketing()) && isValidId(articleId);
+    }
+
+    // Customer enquiries/bookings (PII protected; Group Admin & IT Manager full; Branch Admin & Branch IT Agent full for own branch; Parts/Service/Spotters dept-scoped)
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && (
+        isAdmin() ||
+        isItManager() ||
+        isBranchAdmin(existing().submittedAtDealershipId) ||
+        isBranchAdmin(existing().homeDealershipId) ||
+        isItAgentForBranch(existing().submittedAtDealershipId) ||
+        isItAgentForBranch(existing().homeDealershipId) ||
+        (existing().leadType == 'parts' && (
+          isDeptStaffForBranch('parts', existing().submittedAtDealershipId) ||
+          isDeptStaffForBranch('parts', existing().homeDealershipId)
+        )) ||
+        (existing().leadType == 'service' && (
+          isDeptStaffForBranch('service', existing().submittedAtDealershipId) ||
+          isDeptStaffForBranch('service', existing().homeDealershipId)
+        )) ||
+        (existing().leadType in ['spotter', 'competition-entry'] && (
+          isAgentForBranch(existing().submittedAtDealershipId) ||
+          isAgentForBranch(existing().homeDealershipId)
+        ))
+      );
+      allow list: if
+        isAdmin() ||
+        isItManager() ||
+        isBranchAdmin(resource.data.submittedAtDealershipId) ||
+        isBranchAdmin(resource.data.homeDealershipId) ||
+        isItAgentForBranch(resource.data.submittedAtDealershipId) ||
+        isItAgentForBranch(resource.data.homeDealershipId) ||
+        (resource.data.leadType == 'parts' && (
+          isDeptStaffForBranch('parts', resource.data.submittedAtDealershipId) ||
+          isDeptStaffForBranch('parts', resource.data.homeDealershipId)
+        )) ||
+        (resource.data.leadType == 'service' && (
+          isDeptStaffForBranch('service', resource.data.submittedAtDealershipId) ||
+          isDeptStaffForBranch('service', resource.data.homeDealershipId)
+        )) ||
+        (resource.data.leadType in ['spotter', 'competition-entry'] && (
+          isAgentForBranch(resource.data.submittedAtDealershipId) ||
+          isAgentForBranch(resource.data.homeDealershipId)
+        ));
+      allow create: if isValidId(leadId)
+        && incoming().id == leadId
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && isValidLead(incoming());
+      allow update: if isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().id == existing().id
+        && incoming().leadType == existing().leadType
+        && incoming().submittedAtDealershipId == existing().submittedAtDealershipId
+        && incoming().homeDealershipId == existing().homeDealershipId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && (
+          isAdmin() ||
+          isItManager() ||
+          isBranchAdmin(existing().submittedAtDealershipId) ||
+          isBranchAdmin(existing().homeDealershipId) ||
+          isItAgentForBranch(existing().submittedAtDealershipId) ||
+          isItAgentForBranch(existing().homeDealershipId) ||
+          (existing().leadType == 'parts' && (
+            isDeptStaffForBranch('parts', existing().submittedAtDealershipId) ||
+            isDeptStaffForBranch('parts', existing().homeDealershipId)
+          )) ||
+          (existing().leadType == 'service' && (
+            isDeptStaffForBranch('service', existing().submittedAtDealershipId) ||
+            isDeptStaffForBranch('service', existing().homeDealershipId)
+          )) ||
+          (existing().leadType in ['spotter', 'competition-entry'] && (
+            isAgentForBranch(existing().submittedAtDealershipId) ||
+            isAgentForBranch(existing().homeDealershipId)
+          ))
+        );
+      allow delete: if isValidId(leadId) && (
+        isAdmin() ||
+        (isItManager() && existing().status == 'archived') ||
+        isItAgentForBranch(existing().submittedAtDealershipId) ||
+        isItAgentForBranch(existing().homeDealershipId)
+      );
+    }
+
+    // Dealership admin roster
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminDoc(incoming(), uid);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // Dealership multi-role staff roster
+    match /staffUsers/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (
+        request.auth.uid == uid ||
+        isAdmin() ||
+        isItManager() ||
+        isBranchAdmin(existing().allocatedDealershipId) ||
+        (
+          isItAgentForBranch(existing().allocatedDealershipId) &&
+          existing().role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service']
+        )
+      );
+      allow list: if isAdmin()
+        || isItManager()
+        || isBranchAdmin(resource.data.allocatedDealershipId)
+        || (
+          isItAgentForBranch(resource.data.allocatedDealershipId) &&
+          resource.data.role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service']
+        );
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && incoming().createdAt == request.time
+        && incoming().createdBy == request.auth.uid
+        && isValidStaffUser(incoming(), uid)
+        && (
+          isAdmin() ||
+          (isItManager()
+            && incoming().email != 'smokeydhlamini@gmail.com'
+            && !(incoming().role in ['admin', 'it_manager'])) ||
+          (isItAgentForBranch(incoming().allocatedDealershipId)
+            && incoming().email != 'smokeydhlamini@gmail.com'
+            && incoming().role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service'])
+        );
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && isValidStaffUser(incoming(), uid)
+        && (
+          isAdmin() ||
+          (
+            isItManager()
+            && existing().email != 'smokeydhlamini@gmail.com'
+            && !(existing().role in ['admin', 'it_manager'])
+            && !(incoming().role in ['admin', 'it_manager'])
+          ) ||
+          (
+            isItAgentForBranch(existing().allocatedDealershipId)
+            && incoming().allocatedDealershipId == existing().allocatedDealershipId
+            && existing().email != 'smokeydhlamini@gmail.com'
+            && incoming().email == existing().email
+            && existing().role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service']
+            && incoming().role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'role', 'allocatedDealershipId', 'active', 'mustChangePassword', 'activeEscalation', 'updatedAt', 'updatedBy'
+            ])
+            && (!('activeEscalation' in incoming()) || incoming().activeEscalation == null || (
+              !('activeEscalation' in existing()) ? false : incoming().activeEscalation == existing().activeEscalation
+            ))
+            && !(uid == request.auth.uid && (incoming().active == false || incoming().role != existing().role))
+          ) ||
+          (
+            request.auth.uid == uid
+            && existing().active == true
+            && existing().mustChangePassword == true
+            && incoming().mustChangePassword == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'updatedAt', 'updatedBy'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(uid) && (
+        (isAdmin() && uid != request.auth.uid && existing().email != 'smokeydhlamini@gmail.com') ||
+        (
+          isItAgentForBranch(existing().allocatedDealershipId) &&
+          uid != request.auth.uid &&
+          existing().email != 'smokeydhlamini@gmail.com' &&
+          existing().role in ['branch_admin', 'it_agent', 'agent', 'parts', 'service']
+        )
+      );
+    }
+
+    // Owner-isolated Two-Factor Authentication enrollment and cadence metadata (server-signed integrityTag)
+    match /userSecurity/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && (isAdmin() || hasActiveStaffDoc())
+        && incoming().createdAt == request.time
+        && isValidUserSecurity(incoming(), uid);
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && (isAdmin() || hasActiveStaffDoc())
+        && isValidUserSecurity(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // IT Agent role-escalation & technical support tickets
+    match /itTickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (
+        isAdmin() ||
+        isItManager() ||
+        existing().requesterUid == request.auth.uid ||
+        isItAgentForBranch(existing().requesterBranchId) ||
+        isBranchAdmin(existing().requesterBranchId)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isItManager() ||
+        resource.data.requesterUid == request.auth.uid ||
+        isItAgentForBranch(resource.data.requesterBranchId) ||
+        isBranchAdmin(resource.data.requesterBranchId)
+      );
+      allow create: if isSignedIn()
+        && isValidId(ticketId)
+        && incoming().id == ticketId
+        && incoming().requesterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().reviewedByUid == null
+        && incoming().reviewedByName == null
+        && incoming().approvedAt == null
+        && incoming().expiresAt == null
+        && incoming().resolvedAt == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isValidItTicket(incoming())
+        && (isItAgentForBranch(incoming().requesterBranchId) || isItManager());
+      allow update: if isSignedIn()
+        && isValidId(ticketId)
+        && isValidItTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().requesterBranchId == existing().requesterBranchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          isItManager() ||
+          (
+            existing().status in ['open', 'approved_temporary']
+            && (existing().requesterUid == request.auth.uid || isItAgentForBranch(existing().requesterBranchId))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['comments', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(ticketId);
+    }
+
+    // Careers job opportunities (public read for active listings, Admin/IT Manager CRUD, Branch IT Agent CRUD for own branch)
+    match /careersJobs/{jobId} {
+      allow get: if isValidId(jobId) && (
+        existing().active == true ||
+        isAdmin() ||
+        isItManager() ||
+        (existing().dealershipId != null && isItAgentForBranch(existing().dealershipId))
+      );
+      allow list: if
+        resource.data.active == true ||
+        isAdmin() ||
+        isItManager() ||
+        (resource.data.dealershipId != null && isItAgentForBranch(resource.data.dealershipId));
+      allow create: if (
+          isAdmin() ||
+          isItManager() ||
+          (incoming().dealershipId != null && isItAgentForBranch(incoming().dealershipId))
+        )
+        && isValidId(jobId)
+        && incoming().id == jobId
+        && isValidJobOpening(incoming());
+      allow update: if (
+          isAdmin() ||
+          isItManager() ||
+          (
+            existing().dealershipId != null &&
+            isItAgentForBranch(existing().dealershipId) &&
+            incoming().dealershipId == existing().dealershipId
+          )
+        )
+        && isValidId(jobId)
+        && incoming().id == existing().id
+        && isValidJobOpening(incoming());
+      allow delete: if isValidId(jobId) && (
+        isAdmin() ||
+        (existing().dealershipId != null && isItAgentForBranch(existing().dealershipId))
+      );
+    }
+
+    // Careers job applications (PII-isolated: public create only, Group Admin, IT Manager, Branch Admin, or Branch IT Agent read/update/delete for own branch)
+    match /jobApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && (
+        isAdmin() ||
+        isItManager() ||
+        (existing().branchId != null && isBranchAdmin(existing().branchId)) ||
+        (existing().branchId != null && isItAgentForBranch(existing().branchId))
+      );
+      allow list: if
+        isAdmin() ||
+        isItManager() ||
+        (resource.data.branchId != null && isBranchAdmin(resource.data.branchId)) ||
+        (resource.data.branchId != null && isItAgentForBranch(resource.data.branchId));
+      allow create: if isValidId(applicationId)
+        && incoming().id == applicationId
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && isValidJobApplication(incoming());
+      allow update: if (
+          isAdmin() ||
+          isItManager() ||
+          (existing().branchId != null && isBranchAdmin(existing().branchId)) ||
+          (existing().branchId != null && isItAgentForBranch(existing().branchId))
+        )
+        && isValidId(applicationId)
+        && isValidJobApplication(incoming())
+        && incoming().id == existing().id
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(applicationId) && (
+        isAdmin() ||
+        (existing().branchId != null && isItAgentForBranch(existing().branchId))
+      );
+    }
+  }
+}

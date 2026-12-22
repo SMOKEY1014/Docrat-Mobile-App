@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ExternalIntents
+import com.example.ui.CustomerUiState
 import com.example.ui.VwUiState
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.components.VwOutlinedCard
@@ -67,6 +69,8 @@ import com.example.ui.theme.VwSurfaceOffWhite
 @Composable
 fun MoreScreen(
     uiState: VwUiState,
+    customerState: CustomerUiState,
+    onNavigateProfile: () -> Unit,
     onNavigateRoadside: () -> Unit,
     onNavigateSpotter: () -> Unit,
     onNavigateFinance: () -> Unit,
@@ -144,6 +148,24 @@ fun MoreScreen(
                     )
                 }
             }
+        }
+
+        item {
+            val profileSubtitle = if (customerState.isSignedIn) {
+                val p = customerState.profile
+                val tierText = p?.let { "${it.tier.displayName} • ${it.tier.discountPercent}% discount" } ?: "Member signed in"
+                val carCount = customerState.garage.size
+                "$tierText • $carCount saved ${if (carCount == 1) "car" else "cars"}"
+            } else {
+                "Sign in to save cars, track plates & earn parts/service discounts"
+            }
+            MoreMenuItem(
+                title = "My Profile & Garage (Loyalty)",
+                subtitle = profileSubtitle,
+                icon = Icons.Filled.Person,
+                onClick = onNavigateProfile,
+                testTag = "more_profile_item"
+            )
         }
 
         item {
